@@ -169,35 +169,25 @@ class admin_controller implements admin_interface
 	{
 		add_form_key('phpbb_pages_purge_icons');
 
-		$status = $this->request->variable('status', 'all');
-		$status = isset(self::PAGE_STATUS_OPTIONS[$status]) ? $status : 'all';
-		$query = trim(htmlspecialchars_decode($this->request->variable('q', '', true), ENT_COMPAT));
-		$filters_active = $status !== 'all' || $query !== '';
-		$pagination_url = $this->u_action;
+		[$status, $query] = $this->get_list_filters();
+		$pagination_url = $this->get_list_url($status, $query);
 		$limit = 10;
-
-		if ($filters_active)
+		$start = $this->request->variable('start', 0);
+		$start = max(0, $start - $start % $limit);
+		if ($query === '')
 		{
-			$matches = $this->get_filtered_pages($status, $query);
-			$total = count($matches);
-			if ($status !== 'all')
-			{
-				$pagination_url .= '&amp;status=' . $status;
-			}
-			if ($query !== '')
-			{
-				$pagination_url .= '&amp;q=' . rawurlencode($query);
-			}
+			$total = $this->page_operator->get_total_pages($status);
+			$start = (int) $this->pagination->validate_start($start, $limit, $total);
+			$pages = $this->page_operator->get_pages($limit, $start, $status);
 		}
 		else
 		{
-			$total = $this->page_operator->get_total_pages();
+			[$pages, $total] = $this->search_pages($status, $query, $start, $limit);
+			$start = (int) $this->pagination->validate_start($start, $limit, $total);
 		}
 
-		$start = (int) $this->pagination->validate_start($this->request->variable('start', 0), $limit, $total);
-		$start -= $start % $limit;
+		$list_url = $pagination_url . ($start ? '&amp;start=' . $start : '');
 		/** @var page_interface[] $pages */
-		$pages = $filters_active ? array_slice($matches, $start, $limit) : $this->page_operator->get_pages($limit, $start);
 		foreach ($pages as $entity)
 		{
 			$route = $entity->get_route();
@@ -213,7 +203,7 @@ class admin_controller implements admin_interface
 				'ICON_FONT'			=> $icon_font,
 				'ICON_PATH'			=> url_helper::encode_url_path($icon_path),
 				'STATUS'			=> $this->get_page_status($entity),
-				'U_DELETE'			=> $this->u_action . '&amp;action=delete&amp;page_id=' . $entity->get_id(),
+				'U_DELETE'			=> $list_url . '&amp;action=delete&amp;page_id=' . $entity->get_id(),
 				'U_EDIT'			=> $this->u_action . '&amp;action=edit&amp;page_id=' . $entity->get_id(),
 				'U_PAGES_ROUTE'		=> $this->helper->route('phpbb_pages_dynamic_route_' . $entity->get_id()),
 			));
@@ -229,7 +219,7 @@ class admin_controller implements admin_interface
 			'PAGE_STATUS_OPTIONS' => self::PAGE_STATUS_OPTIONS,
 			'S_STATUS_FILTER' => $status,
 			'S_SEARCH_QUERY' => $query,
-			'S_FILTERS_ACTIVE' => $filters_active,
+			'S_FILTERS_ACTIVE' => $status !== 'all' || $query !== '',
 		));
 	}
 
@@ -733,12 +723,16 @@ class admin_controller implements admin_interface
 		// If AJAX was used, show user a result message
 		if ($this->request->is_ajax())
 		{
+			[$status, $query] = $this->get_list_filters();
+			$start = $this->request->variable('start', 0);
+			$list_url = $this->get_list_url($status, $query) . ($start > 0 ? '&amp;start=' . $start : '');
 			$response = new json_response();
 			$response->send(array(
 				'MESSAGE_TITLE'	=> $this->lang->lang('INFORMATION'),
 				'MESSAGE_TEXT'	=> $this->lang->lang('ACP_PAGES_DELETE_SUCCESS'),
 				'REFRESH_DATA'	=> array(
-					'time'	=> 3
+					'time'	=> 3,
+					'url'	=> str_replace('&amp;', '&', $list_url),
 				)
 			));
 		}
@@ -863,35 +857,73 @@ class admin_controller implements admin_interface
 		}
 	}
 
-	/**
-	 * Match decoded page content and metadata before paginating the list.
-	 *
-	 * @param string $status Selected visibility status or 'all'
-	 * @param string $query Search term
-	 * @return page_interface[]
-	 */
-	private function get_filtered_pages(string $status, string $query): array
+	private function get_list_filters(): array
 	{
-		$normalized_query = utf8_strtolower($query);
-		return array_filter($this->page_operator->get_pages(), function (page_interface $page) use ($status, $normalized_query) {
-			if ($status !== 'all' && $this->get_page_status($page) !== $status)
-			{
-				return false;
-			}
-			if ($normalized_query === '')
-			{
-				return true;
-			}
+		$status = $this->request->variable('status', 'all');
+		$status = isset(self::PAGE_STATUS_OPTIONS[$status]) ? $status : 'all';
+		$query = trim(htmlspecialchars_decode($this->request->variable('q', '', true), ENT_COMPAT));
+		return [$status, $query];
+	}
 
-			$search_text = implode("\n", [
-				$page->get_title(),
-				$page->get_description(),
-				$page->get_route(),
-				$page->get_content_for_edit(),
-			]);
-			$search_text = htmlspecialchars_decode(utf8_decode_ncr($search_text), ENT_COMPAT);
-			return strpos(utf8_strtolower($search_text), $normalized_query) !== false;
-		});
+	private function get_list_url(string $status, string $query): string
+	{
+		$url = $this->u_action;
+		if ($status !== 'all')
+		{
+			$url .= '&amp;status=' . $status;
+		}
+		if ($query !== '')
+		{
+			$url .= '&amp;q=' . rawurlencode($query);
+		}
+		return $url;
+	}
+
+	/**
+	 * Count text matches in bounded batches and keep one page of results.
+	 *
+	 * @return array{0: page_interface[], 1: int}
+	 */
+	private function search_pages(string $status, string $query, int $start, int $limit): array
+	{
+		$after_id = 0;
+		$total = 0;
+		$pages = [];
+		$normalized_query = utf8_strtolower($query);
+
+		do
+		{
+			$batch = $this->page_operator->get_pages($limit, 0, $status, $after_id);
+			foreach ($batch as $page)
+			{
+				$after_id = $page->get_id();
+				$search_text = implode("\n", [
+					$page->get_title(),
+					$page->get_description(),
+					$page->get_route(),
+					$page->get_content_for_edit(),
+				]);
+				$search_text = htmlspecialchars_decode(utf8_decode_ncr($search_text), ENT_COMPAT);
+				if (strpos(utf8_strtolower($search_text), $normalized_query) === false)
+				{
+					continue;
+				}
+
+				// Keep the last available page until we reach the requested one.
+				if ($total <= $start && $total % $limit === 0)
+				{
+					$pages = [];
+				}
+				if ($total - $start < $limit)
+				{
+					$pages[] = $page;
+				}
+				$total++;
+			}
+		}
+		while (count($batch) === $limit);
+
+		return [$pages, $total];
 	}
 
 	/**

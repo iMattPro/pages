@@ -487,4 +487,31 @@ class admin_controller_test extends pages_functional_base
 
 		$this->assertContainsLang('ACL_A_PAGES', $crawler->text());
 	}
+
+	public function test_ajax_delete_refreshes_filtered_list()
+	{
+		$query = 'Delete & "refresh" fixture';
+		$this->create_page('Delete refresh fixture', $query);
+		$crawler = self::request('GET', "adm/index.php?i=\\phpbb\\pages\\acp\\pages_module&mode=manage&sid={$this->sid}&status=published&q=" . rawurlencode($query));
+		$delete = $crawler->filter('.pages-icon-danger');
+		self::assertSame(1, $delete->count());
+		self::assertSame('true', $delete->attr('data-refresh'));
+
+		$delete_url = $delete->link()->getUri();
+		$ajax = array('HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest');
+		self::$client->request('GET', $delete_url, array(), array(), $ajax);
+		$confirmation = json_decode(self::get_content(), true);
+		self::assertIsArray($confirmation);
+		$form_html = '<form method="post" action="' . htmlspecialchars($confirmation['S_CONFIRM_ACTION'], ENT_QUOTES, 'UTF-8') . '">'
+			. $confirmation['S_HIDDEN_FIELDS'] . '</form>';
+		$form = (new \Symfony\Component\DomCrawler\Crawler($form_html, $delete_url))->filter('form')->form();
+		self::$client->request('POST', $form->getUri(), $form->getPhpValues() + array('confirm' => $confirmation['YES_VALUE']), array(), $ajax);
+		$response = json_decode(self::get_content(), true);
+		self::assertIsArray($response);
+
+		$crawler = self::$client->request('GET', $response['REFRESH_DATA']['url']);
+		self::assertSame($query, $crawler->filter('input[name="q"]')->attr('value'));
+		self::assertSame('published', $crawler->filter('select[name="status"] option[selected]')->attr('value'));
+		$this->assertContainsLang('ACP_PAGES_FILTER_EMPTY', $crawler->filter('.pages-empty')->text());
+	}
 }

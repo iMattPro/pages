@@ -73,6 +73,9 @@ class pages_module
 						'page_id'	=> $page_id,
 						'mode'		=> $mode,
 						'action'	=> $action,
+						'status'	=> $request->variable('status', 'all'),
+						'q'			=> $request->variable('q', '', true),
+						'start'		=> $request->variable('start', 0),
 					)));
 				}
 				break;

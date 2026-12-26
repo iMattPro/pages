@@ -257,6 +257,29 @@ class admin_controller_test extends \phpbb_database_test_case
 		self::assertEquals(2, $this->assigned_vars['TOTAL_PAGES']);
 		self::assertSame('STAFF & UPDATES', $this->assigned_vars['S_SEARCH_QUERY']);
 		self::assertSame('adm.php?i=pages&amp;status=members&amp;q=STAFF%20%26%20UPDATES', $this->blocks['pagination'][0]['PAGE_URL']);
+		$delete_url = $this->blocks['pages'][0]['U_DELETE'];
+		parse_str(parse_url(htmlspecialchars_decode($delete_url), PHP_URL_QUERY), $delete_params);
+		self::assertSame('10', $delete_params['start']);
+		self::assertSame('members', $delete_params['status']);
+		self::assertSame('STAFF & UPDATES', $delete_params['q']);
+
+		$this->ajax = true;
+		$this->controller->delete_page((int) $delete_params['page_id']);
+		$response = json_response_test_double::get_data();
+		self::assertSame('adm.php?i=pages&status=members&q=STAFF%20%26%20UPDATES&start=10', $response['REFRESH_DATA']['url']);
+
+		$this->blocks = $this->assigned_vars = array();
+		$this->controller->display_pages();
+		self::assertEquals(1, $this->assigned_vars['CURRENT_PAGE']);
+		self::assertEquals(1, $this->assigned_vars['TOTAL_PAGES']);
+		self::assertCount(10, $this->blocks['pages']);
+		self::assertSame('Filter sample 10', $this->blocks['pages'][9]['PAGES_TITLE']);
+
+		$this->blocks = $this->assigned_vars = array();
+		$this->variables = array('status' => 'published');
+		$this->controller->display_pages();
+		self::assertContains('Filter sample 11', array_column($this->blocks['pages'], 'PAGES_TITLE'));
+		self::assertSame(array('published'), array_unique(array_column($this->blocks['pages'], 'STATUS')));
 	}
 
 	public function test_add_page_initial_form_uses_real_entity()
